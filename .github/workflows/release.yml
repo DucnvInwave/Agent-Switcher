@@ -80,8 +80,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          shopt -s nullglob globstar
-          files=(src-tauri/target/**/release/bundle/{dmg/*.dmg,macos/*.app.tar.gz{,.sig},nsis/*.exe{,.sig},msi/*.msi{,.sig}})
+          # macOS runs this with bash 3.2, which has no globstar.
+          shopt -s nullglob
+          files=(src-tauri/target/{,universal-apple-darwin/}release/bundle/{dmg/*.dmg,macos/*.app.tar.gz{,.sig},nsis/*.exe{,.sig},msi/*.msi{,.sig}})
           [ ${#files[@]} -gt 0 ] || { echo "::error::No installers were built"; exit 1; }
           gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
 
