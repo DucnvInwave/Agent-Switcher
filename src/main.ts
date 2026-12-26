@@ -32,7 +32,6 @@ interface AgentView {
   warning: string | null;
 }
 
-const REPO = "DucnvInwave/Agent-Switcher";
 const ICONS: Record<AgentId, string> = { claude: claudeIcon, codex: codexIcon, antigravity: antigravityIcon };
 const ACCOUNT: Record<AgentId, string> = {
   claude: "Gói Claude Pro, Max, Team hoặc Enterprise",
@@ -180,6 +179,7 @@ function render() {
     ),
     h("div", { class: "grow", "data-tauri-drag-region": "" }),
     ...footer,
+    ...updateBox().filter((c): c is Node => c instanceof Node),
   );
 
   if (!view) {
@@ -426,6 +426,11 @@ async function signIn(view: AgentView) {
 
 const footer: HTMLElement[] = [];
 
+function setTheme(theme: string) {
+  document.documentElement.dataset.theme = theme;
+  invoke("set_theme", { theme }).catch((error) => toast(message(error)));
+}
+
 async function setUpFooter() {
   const auto = h("input", { type: "checkbox" });
   auto.checked = await invoke<boolean>("autostart");
@@ -435,16 +440,63 @@ async function setUpFooter() {
       toast(message(error));
     }),
   );
-  footer.push(h("label", { class: "switch" }, auto, "Mở cùng máy tính"));
+  const saved = await invoke<string>("theme");
+  document.documentElement.dataset.theme = saved;
+  const themes = Object.entries({ system: "Tự động", light: "Sáng", dark: "Tối" }).map(([value, label]) =>
+    h("label", {}, h("input", { type: "radio", name: "theme", value, checked: value === saved, change: () => setTheme(value) }), label),
+  );
+  footer.push(
+    h("fieldset", { class: "seg themes", "aria-label": "Giao diện" }, ...themes),
+    h("label", { class: "switch" }, auto, "Mở cùng máy tính"),
+  );
   render();
 
-  const version = await getVersion();
-  const response = await fetch(`https://api.github.com/repos/${REPO}/releases/latest`).catch(() => null);
-  const latest = response?.ok ? String((await response.json()).tag_name).replace(/^v/, "") : version;
-  if (latest.localeCompare(version, undefined, { numeric: true }) > 0) {
-    const url = `https://github.com/${REPO}/releases/latest`;
-    footer.unshift(h("button", { class: "link", click: () => void invoke("open_url", { url }) }, `Có bản mới ${latest}`));
+  version = await getVersion();
+  latest = await invoke<string | null>("update_version");
+  render();
+}
+
+let version = "";
+let latest: string | null = null;
+/** Percent downloaded; `null` when no update is being installed. */
+let progress: number | null = null;
+let checking = false;
+
+function updateBox(): Child[] {
+  if (progress !== null) {
+    const text = progress < 100 ? `Đang tải ${progress}%` : "Đang cài đặt…";
+    return [h("div", { class: "update", role: "status" }, text, h("progress", { max: "100", value: String(progress), "aria-label": "Tiến độ tải" }))];
+  }
+  if (latest) return [h("button", { class: "btn main", click: installUpdate }, `Cập nhật lên ${latest}`)];
+  if (!version) return [];
+  return [h("button", { class: "link", disabled: checking, click: checkUpdate }, checking ? "Đang kiểm tra…" : `Phiên bản ${version} · Kiểm tra`)];
+}
+
+async function checkUpdate() {
+  checking = true;
+  render();
+  try {
+    latest = await invoke<string | null>("check_update");
+    if (!latest) toast("Bạn đang dùng bản mới nhất");
+  } catch (error) {
+    toast(message(error));
+  } finally {
+    checking = false;
     render();
+  }
+}
+
+async function installUpdate() {
+  if (progress !== null) return;
+  progress = 0;
+  render();
+  try {
+    // The app restarts by itself when this succeeds.
+    await invoke("install_update");
+  } catch (error) {
+    progress = null;
+    render();
+    toast(message(error));
   }
 }
 
@@ -452,6 +504,15 @@ document.body.classList.toggle("mac", navigator.userAgent.includes("Mac"));
 void invoke<boolean>("glass").then((on) => document.body.classList.toggle("solid", !on));
 void listen("changed", refresh);
 void listen<string>("failed", ({ payload }) => toast(message(payload)));
+void listen<string | null>("update", ({ payload }) => {
+  latest = payload;
+  render();
+});
+void listen<number>("update-progress", ({ payload }) => {
+  progress = payload;
+  render();
+});
+void listen("start-update", installUpdate);
 window.addEventListener("focus", refresh);
 render();
 void refresh().then(setUpFooter);

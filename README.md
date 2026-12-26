@@ -4,6 +4,18 @@
 
 Chuyển tài khoản Claude, Codex và Antigravity bằng một cú bấm, từ cửa sổ ứng dụng hoặc khay hệ thống. Chạy trên macOS và Windows.
 
+![Danh sách tài khoản Claude, tài khoản công ty đang được dùng](docs/dark.webp)
+
+Chuyển nhanh ngay từ biểu tượng trên thanh menu:
+
+![Menu trên thanh menu, đang mở danh sách tài khoản Claude](docs/menu.webp)
+
+| Thêm proxy công ty | Giao diện sáng |
+| --- | --- |
+| ![Biểu mẫu thêm proxy công ty](docs/proxy.webp) | ![Danh sách tài khoản Codex ở giao diện sáng](docs/light.webp) |
+
+<sub>Ảnh minh hoạ với dữ liệu mẫu. Nền thật là hiệu ứng kính của hệ thống, thay đổi theo hình nền máy bạn.</sub>
+
 Mỗi agent lưu được nhiều tài khoản, thuộc ba loại:
 
 | Loại | Ví dụ |
@@ -38,6 +50,10 @@ brew install --cask agent-switcher
 
 Đóng cửa sổ thì ứng dụng vẫn chạy ở khay và giải phóng phần giao diện khỏi bộ nhớ.
 
+## Cập nhật
+
+Ứng dụng tự kiểm tra bản mới khi mở và mỗi 6 giờ. Khi có, bấm **Cập nhật lên…** ở góc dưới cửa sổ hoặc trong menu khay: ứng dụng tự tải, kiểm tra chữ ký, thay bản cũ rồi mở lại. Tài khoản đã lưu được giữ nguyên.
+
 ## Ứng dụng thay đổi những gì
 
 | Agent | Nơi được ghi |
@@ -61,6 +77,14 @@ cd src-tauri && cargo test
 ```
 
 ## Phát hành
+
+Bản cập nhật phải được ký. Thêm khoá riêng vào secret của repo một lần:
+
+```bash
+gh secret set TAURI_SIGNING_PRIVATE_KEY < ~/.tauri/agent-switcher.key
+```
+
+Hãy sao lưu khoá này và không commit nó: nếu mất, các bản đã cài sẽ không tự cập nhật được nữa.
 
 Chỉ khi push tag `v*`, GitHub Actions mới build và tạo release:
 

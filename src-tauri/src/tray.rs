@@ -2,7 +2,7 @@
 
 use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Wry};
+use tauri::{AppHandle, Manager, Wry};
 
 use crate::core::AgentView;
 
@@ -26,6 +26,9 @@ fn menu(app: &AppHandle, agents: &[AgentView]) -> tauri::Result<Menu<Wry>> {
         menu.append(&Submenu::with_items(app, title, true, &items)?)?;
     }
     menu.append(&PredefinedMenuItem::separator(app)?)?;
+    if let Some(version) = app.state::<crate::update::Updates>().version() {
+        menu.append(&MenuItem::with_id(app, "update", format!("Cập nhật lên {version}"), true, None::<&str>)?)?;
+    }
     menu.append(&MenuItem::with_id(app, "open", "Mở Agent Switcher", true, None::<&str>)?)?;
     menu.append(&MenuItem::with_id(app, "quit", "Thoát", true, None::<&str>)?)?;
     Ok(menu)
@@ -47,6 +50,7 @@ pub fn install(app: &AppHandle, agents: &[AgentView]) -> tauri::Result<()> {
         .show_menu_on_left_click(true)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => crate::show_window(app),
+            "update" => crate::update_from_tray(app),
             "quit" => app.exit(0),
             id => {
                 if let Some(id) = id.strip_prefix("use:") {

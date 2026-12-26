@@ -5,6 +5,7 @@ mod secret;
 #[cfg(test)]
 mod tests;
 mod tray;
+mod update;
 mod util;
 
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -102,6 +103,24 @@ fn sign_in(app: AppHandle, state: State<App>, agent: Agent) -> Res<Vec<AgentView
 }
 
 #[tauri::command]
+fn update_version(app: AppHandle) -> Option<String> {
+    app.state::<update::Updates>().version()
+}
+
+#[tauri::command]
+async fn check_update(app: AppHandle) -> Res<Option<String>> {
+    let version = update::check(&app).await?;
+    let handle = app.clone();
+    std::thread::spawn(move || refresh_tray(&handle));
+    Ok(version)
+}
+
+#[tauri::command]
+async fn install_update(app: AppHandle) -> Res<()> {
+    update::install(&app).await
+}
+
+#[tauri::command]
 fn cancel_sign_in(state: State<App>) {
     state.login.cancel();
 }
@@ -130,6 +149,38 @@ fn set_autostart(app: AppHandle, on: bool) -> Res<()> {
     if on { launch.enable() } else { launch.disable() }.map_err(|e| e.to_string())
 }
 
+fn theme_file(app: &AppHandle) -> Res<std::path::PathBuf> {
+    app.path().app_data_dir().map(|dir| dir.join("theme")).map_err(|e| e.to_string())
+}
+
+/// `None` follows the system.
+fn saved_theme(app: &AppHandle) -> Option<tauri::Theme> {
+    match std::fs::read_to_string(theme_file(app).ok()?).ok()?.trim() {
+        "light" => Some(tauri::Theme::Light),
+        "dark" => Some(tauri::Theme::Dark),
+        _ => None,
+    }
+}
+
+#[tauri::command]
+fn theme(app: AppHandle) -> &'static str {
+    match saved_theme(&app) {
+        Some(tauri::Theme::Light) => "light",
+        Some(_) => "dark",
+        None => "system",
+    }
+}
+
+/// The glass follows the window's theme, so the page alone cannot change it.
+#[tauri::command]
+fn set_theme(app: AppHandle, theme: String) -> Res<()> {
+    util::write(&theme_file(&app)?, theme.as_bytes())?;
+    if let Some(window) = app.get_webview_window("main") {
+        window.set_theme(saved_theme(&app)).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// Whether the system draws glass behind the window: macOS, and Windows 11.
 #[tauri::command]
 fn glass() -> bool {
@@ -143,6 +194,22 @@ fn glass() -> bool {
     }
     #[cfg(not(windows))]
     true
+}
+
+fn refresh_tray(app: &AppHandle) {
+    if let Ok(core) = app.state::<App>().core() {
+        tray::refresh(app, &core.view());
+    }
+}
+
+/// Opens the window, which shows the progress, and starts the update there.
+fn update_from_tray(app: &AppHandle) {
+    show_window(app);
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(800));
+        let _ = app.emit("start-update", ());
+    });
 }
 
 fn activate_from_tray(app: &AppHandle, id: String) {
@@ -189,6 +256,7 @@ pub fn show_window(app: &AppHandle) {
             .min_inner_size(720.0, 480.0)
             .center()
             .transparent(true)
+            .theme(saved_theme(&app))
             .effects(effects);
         #[cfg(target_os = "macos")]
         let builder = builder.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true);
@@ -204,6 +272,8 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show_window(app)))
         .plugin(tauri_plugin_autostart::Builder::new().arg(BACKGROUND).build())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(update::Updates::default())
         .setup(|app| {
             let paths = util::Paths::system(app.path().home_dir()?, app.path().app_data_dir()?);
             // Sign-ins cut short by a crash leave their folder behind.
@@ -212,7 +282,9 @@ pub fn run() {
             let view = core.as_ref().map(Core::view).unwrap_or_default();
             app.manage(App { core: core.map(Mutex::new), login: login::Session::default() });
             tray::install(app.handle(), &view)?;
-            if std::env::args().any(|a| a == BACKGROUND) {
+            update::watch(app.handle().clone(), refresh_tray);
+            let updated = update::just_updated(app.handle());
+            if !updated && std::env::args().any(|a| a == BACKGROUND) {
                 #[cfg(target_os = "macos")]
                 app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             } else {
@@ -235,11 +307,16 @@ pub fn run() {
             import_current,
             check_profile,
             sign_in,
+            update_version,
+            check_update,
+            install_update,
             cancel_sign_in,
             sign_in_code,
             open_url,
             autostart,
             set_autostart,
+            theme,
+            set_theme,
             glass,
         ])
         .build(tauri::generate_context!())

@@ -8,6 +8,7 @@ cask "agent-switcher" do
   desc "Switches Claude, Codex and Antigravity accounts from the menu bar"
   homepage "https://github.com/DucnvInwave/Agent-Switcher"
 
+  auto_updates true
   depends_on :macos
 
   app "Agent Switcher.app"

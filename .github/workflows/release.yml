@@ -1,7 +1,9 @@
 name: Release
 
 # Runs only when a `vX.Y.Z` tag is pushed: builds the macOS and Windows installers,
-# publishes the GitHub release, then updates the Homebrew cask.
+# publishes the GitHub release, then updates the Homebrew cask. Installed copies
+# update themselves from latest.json, so packages are signed with the
+# TAURI_SIGNING_PRIVATE_KEY secret.
 
 on:
   push:
@@ -24,6 +26,11 @@ jobs:
             echo "::error::Tag $GITHUB_REF_NAME does not match version $app (run scripts/bump-version.sh)"
             exit 1
           fi
+      - name: Check signing key
+        env:
+          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          [ -n "$KEY" ] || { echo "::error::Add the TAURI_SIGNING_PRIVATE_KEY secret (see README)"; exit 1; }
       - name: Create draft
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -64,14 +71,17 @@ jobs:
         with:
           workspaces: src-tauri
       - run: npm ci
-      - run: npm run tauri -- build ${{ matrix.args }}
+      - run: npm run tauri -- build --config src-tauri/release.conf.json ${{ matrix.args }}
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
       - name: Upload installers
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           shopt -s nullglob globstar
-          files=(src-tauri/target/**/release/bundle/{dmg/*.dmg,nsis/*.exe,msi/*.msi})
+          files=(src-tauri/target/**/release/bundle/{dmg/*.dmg,macos/*.app.tar.gz{,.sig},nsis/*.exe{,.sig},msi/*.msi{,.sig}})
           [ ${#files[@]} -gt 0 ] || { echo "::error::No installers were built"; exit 1; }
           gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber
 
@@ -86,11 +96,13 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release edit "$GITHUB_REF_NAME" --draft=false
           version="${GITHUB_REF_NAME#v}"
-          gh release download "$GITHUB_REF_NAME" --pattern "*_universal.dmg" --output app.dmg
-          sha=$(sha256sum app.dmg | cut -d' ' -f1)
-          rm app.dmg
+          files="$RUNNER_TEMP/files"
+          gh release download "$GITHUB_REF_NAME" --dir "$files" --clobber
+          node scripts/render-update.mjs "$GITHUB_REF_NAME" "$files" "$RUNNER_TEMP/latest.json"
+          gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP/latest.json" --clobber
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+          sha=$(sha256sum "$files"/*_universal.dmg | cut -d' ' -f1)
           sed -i -E -e "s/^  version \".*\"/  version \"$version\"/" -e "s/^  sha256 \".*\"/  sha256 \"$sha\"/" Casks/agent-switcher.rb
           git diff --quiet && exit 0
           git config user.name "github-actions[bot]"
