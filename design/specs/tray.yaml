@@ -1,0 +1,11 @@
+output: design/art/tray.png
+quality: medium
+request_size: 1024x1024
+canvas: {width: 44, height: 44, fit: contain, background: transparent, trim: true, padding: 3}
+transparency: {method: auto}
+prompt:
+  request: "Two thick curved arrows forming one circular swap symbol with a solid dot in the middle, pure solid black"
+  style: flat solid black monochrome glyph, no gradient, no tile, thick strokes
+  details:
+    - isolated single object, centred, very simple bold silhouette readable at 16 pixels
+  negative: [text, letters, logos, watermark, drop shadow, background scenery]

@@ -1,0 +1,14 @@
+output: design/art/empty.png
+quality: medium
+request_size: 1024x1024
+canvas: {width: 480, height: 480, fit: contain, background: transparent, trim: true, padding: 12}
+transparency: {method: auto}
+prompt:
+  request: "Small illustration for an empty account list: three floating frosted glass ID cards stacked in a loose fan"
+  style: translucent liquid glass 3D illustration, soft, minimal, matches a violet and coral app icon
+  lighting: soft top light, crisp edge highlights
+  details:
+    - each card has only a plain circle and two plain rounded bars, no writing
+    - front card violet tinted, middle card indigo, back card coral
+    - isolated object, generous rounded corners
+  negative: [text, letters, logos, watermark, faces, background scenery]

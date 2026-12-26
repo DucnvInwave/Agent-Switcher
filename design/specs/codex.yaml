@@ -1,0 +1,19 @@
+output: design/art/codex.png
+quality: high
+request_size: 1024x1024
+canvas: {width: 128, height: 128, fit: contain, background: transparent, trim: true, padding: 2}
+transparency: {method: auto}
+references:
+  - path: design/refs/codex.png
+    role: exact shape of the symbol; reproduce its geometry faithfully
+  - path: design/refs/style.png
+    role: style reference only; match its rounded-square glass tile, proportions, lighting and edge highlights, not its colour or its starburst
+prompt:
+  request: "A dark graphite rounded-square glass tile carrying the interlocking six-lobed knot symbol from the first reference, in white"
+  style: translucent liquid glass app glyph, rounded-square tile, seen straight on
+  details:
+    - isolated single tile, filling the frame, equal width and height
+    - the symbol is centred and fills about 65 percent of the tile, readable at 28 pixels
+    - the black line work of the reference becomes solid white, the gaps show the dark tile
+    - keep all six lobes, the interlocking lines and the central hexagon exactly as in the reference
+  negative: [text, letters, watermark, starburst, extra shapes, drop shadow, background scenery]

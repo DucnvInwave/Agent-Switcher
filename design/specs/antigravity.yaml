@@ -1,0 +1,19 @@
+output: design/art/antigravity.png
+quality: high
+request_size: 1024x1024
+canvas: {width: 128, height: 128, fit: contain, background: transparent, trim: true, padding: 2}
+transparency: {method: auto}
+references:
+  - path: design/refs/antigravity.png
+    role: exact shape of the symbol; reproduce its geometry faithfully
+  - path: design/refs/style.png
+    role: style reference only; match its rounded-square glass tile, proportions, lighting and edge highlights, not its colour or its starburst
+prompt:
+  request: "A frosted white rounded-square glass tile carrying the arch symbol from the first reference"
+  style: translucent liquid glass app glyph, rounded-square tile, seen straight on
+  details:
+    - isolated single tile, filling the frame, equal width and height
+    - the symbol is centred and fills about 65 percent of the tile, readable at 28 pixels
+    - the arch keeps the smooth gradient of the reference, yellow-green upper left, orange top, red upper right, blue lower half and legs
+    - the tile is clean near-white glass so the colours stand out
+  negative: [text, letters, watermark, starburst, extra shapes, drop shadow, background scenery]

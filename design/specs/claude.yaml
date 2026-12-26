@@ -1,0 +1,11 @@
+output: design/art/claude.png
+quality: medium
+request_size: 1024x1024
+canvas: {width: 128, height: 128, fit: contain, background: transparent, trim: true, padding: 2}
+transparency: {method: auto}
+prompt:
+  request: "A coral orange rounded-square glass tile with a white soft starburst of rounded rays"
+  style: translucent liquid glass app glyph, rounded-square tile, seen straight on
+  details:
+    - isolated single object, centred, very simple bold silhouette readable at 16 pixels
+  negative: [text, letters, logos, watermark, drop shadow, background scenery]

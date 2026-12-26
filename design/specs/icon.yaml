@@ -1,0 +1,15 @@
+output: design/art/icon.png
+quality: high
+request_size: 1024x1024
+canvas: {width: 1024, height: 1024, fit: stretch, background: transparent, trim: true, padding: 100}
+transparency: {method: auto}
+prompt:
+  request: "A desktop app icon for an account switcher: a glass tile with two overlapping frosted glass discs that trade places"
+  style: premium modern desktop app icon, translucent layered liquid glass, very simple bold silhouette readable at 16 pixels
+  lighting: soft top light, crisp edge highlights, gentle inner depth
+  details:
+    - one single rounded-square tile with smooth continuous corners, seen perfectly straight on, filling the frame, equal width and height
+    - tile gradient from deep indigo top left to vivid violet and warm coral bottom right
+    - two thick white frosted glass curved arrows forming one balanced circular swap symbol, centred, large
+    - one small solid white dot in the middle of the swap symbol
+  negative: [text, letters, logos, watermark, people, robots, drop shadow outside the object, background scenery]
