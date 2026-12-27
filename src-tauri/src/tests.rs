@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 
-use crate::agents::{claude, codex};
+use crate::agents::{antigravity, claude, codex};
 use crate::core::{Agent, AuthStyle, Core, Draft, Kind};
 use crate::secret::Creds;
 use crate::util::{self, Paths, Res};
@@ -276,6 +276,38 @@ fn antigravity_switches_between_google_and_key() {
     assert!(!fs::read_to_string(script).unwrap().contains("GEMINI"));
     assert_eq!(active(&core, Agent::Antigravity), Some(google));
     assert_eq!(core.profiles.len(), 2);
+}
+
+#[test]
+fn antigravity_switches_between_unified_and_classic_logins() {
+    use base64::engine::general_purpose::STANDARD;
+    let m = Machine::new(true);
+    let unified = |mail: &str, token: &str| {
+        let login = json!({ "token": { "refresh_token": token }, "unified": true, "id_token_email": mail });
+        format!("go-keyring-base64:{}", STANDARD.encode(login.to_string()))
+    };
+    let slot = |name: &str| m.creds.get("gemini", name).unwrap();
+    let marker = m.root.join(".gemini/antigravity-unified-session");
+    m.creds.set("gemini", "antigravity-unified", &unified("new@example.com", "a")).unwrap();
+    m.creds.set("gemini", "antigravity", r#"{"refresh_token":"old","email":"old@example.com"}"#).unwrap();
+    m.put(".gemini/antigravity-unified-session", "");
+    let mut core = m.open();
+    let new = active(&core, Agent::Antigravity).unwrap();
+    assert_eq!(core.find(&new).unwrap().email, "new@example.com");
+    let old = core.profiles.iter().find(|p| p.email == "old@example.com").unwrap().id.clone();
+
+    m.creds.set("gemini", "antigravity-unified", &unified("new@example.com", "rotated")).unwrap();
+    core.activate(&old).unwrap();
+    assert_eq!(active(&core, Agent::Antigravity), Some(old));
+    assert!(!marker.exists() && slot("antigravity-unified").is_none());
+    core.activate(&new).unwrap();
+    assert_eq!(active(&core, Agent::Antigravity), Some(new));
+    assert!(marker.exists());
+    assert_eq!(slot("antigravity-unified"), Some(unified("new@example.com", "rotated")));
+    assert_eq!(core.profiles.len(), 2);
+
+    antigravity::clear_login(&m.paths, &*m.creds).unwrap();
+    assert!(antigravity::login(&m.paths, &*m.creds).unwrap().is_none() && !marker.exists());
 }
 
 #[test]

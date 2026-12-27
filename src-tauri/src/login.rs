@@ -148,9 +148,9 @@ impl Session {
         let (creds, paths, before, settings) = {
             let mut core = lock();
             core.capture(Agent::Antigravity)?;
-            let before = antigravity::login(&*core.creds)?;
+            let before = antigravity::login(&core.paths, &*core.creds)?;
             let settings = util::read(&core.paths.agy_settings)?;
-            antigravity::clear_login(&*core.creds)?;
+            antigravity::clear_login(&core.paths, &*core.creds)?;
             (core.creds.clone(), core.paths.clone(), before, settings)
         };
         let result = (|| -> Res<Found> {
@@ -158,7 +158,7 @@ impl Session {
             let script = open_terminal(&paths, program)?;
             let start = Instant::now();
             let found = loop {
-                if let Some(found) = antigravity::login(&*creds)? {
+                if let Some(found) = antigravity::login(&paths, &*creds)? {
                     break Ok(found);
                 }
                 if let Err(error) = self.expired(start) {
@@ -175,7 +175,7 @@ impl Session {
             Ok(found) => lock().keep(Agent::Antigravity, found),
             Err(error) => {
                 if let Some(Found { kind: Kind::Account, secret, .. }) = before {
-                    antigravity::restore_login(&*creds, &secret)?;
+                    antigravity::restore_login(&paths, &*creds, &secret)?;
                 }
                 if let Some(text) = settings {
                     util::write(&paths.agy_settings, text.as_bytes())?;

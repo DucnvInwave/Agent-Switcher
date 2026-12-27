@@ -285,7 +285,7 @@ impl Core {
             let secret = self.vault.get(&id).ok_or("không lưu được đăng nhập")?;
             match agent {
                 Agent::Claude => claude::store_login(&self.paths, &*self.creds, &secret["oauth"])?,
-                Agent::Antigravity => antigravity::restore_login(&*self.creds, secret)?,
+                Agent::Antigravity => antigravity::restore_login(&self.paths, &*self.creds, secret)?,
                 Agent::Codex => {}
             }
         }
@@ -304,11 +304,7 @@ impl Core {
                     Err(error) => (None, Some(error)),
                 };
                 if warning.is_none() {
-                    warning = match agent {
-                        Agent::Claude => claude::warning(&self.paths),
-                        Agent::Antigravity => antigravity::warning(&self.paths),
-                        Agent::Codex => None,
-                    };
+                    warning = (agent == Agent::Claude).then(|| claude::warning(&self.paths)).flatten();
                 }
                 AgentView {
                     agent,

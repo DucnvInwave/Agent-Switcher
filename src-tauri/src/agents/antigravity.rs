@@ -1,6 +1,8 @@
-//! Antigravity CLI (`agy`). The Google login is one entry in the system credential
+//! Antigravity CLI (`agy`). The Google login is an entry in the system credential
 //! store. With `"modelProvider": "gemini"` it uses GEMINI_API_KEY instead, and
 //! GOOGLE_GEMINI_BASE_URL for a proxy; both can only come from the environment.
+
+use std::path::PathBuf;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
@@ -13,6 +15,7 @@ use crate::util::{self, Paths, Res};
 
 const SERVICE: &str = "gemini";
 const ACCOUNT: &str = "antigravity";
+const UNIFIED: &str = "antigravity-unified";
 const KEY: &str = "GEMINI_API_KEY";
 const BASE_URL: &str = "GOOGLE_GEMINI_BASE_URL";
 
@@ -29,21 +32,39 @@ fn search<'a>(value: &'a Value, name: &str) -> Option<&'a str> {
     }
 }
 
-pub fn login(creds: &dyn Creds) -> Res<Option<Found>> {
-    let Some(raw) = creds.get(SERVICE, ACCOUNT)?.filter(|r| !r.trim().is_empty()) else { return Ok(None) };
+/// Newer versions sign in to a "unified" entry, and an empty file says to use it.
+fn marker(paths: &Paths) -> PathBuf {
+    paths.home.join(".gemini/antigravity-unified-session")
+}
+
+fn slot(unified: bool) -> &'static str {
+    if unified { UNIFIED } else { ACCOUNT }
+}
+
+fn read_slot(creds: &dyn Creds, unified: bool) -> Res<Option<Found>> {
+    let Some(raw) = creds.get(SERVICE, slot(unified))?.filter(|r| !r.trim().is_empty()) else { return Ok(None) };
     // The Go keyring library wraps values this way on macOS.
     let plain = raw.strip_prefix("go-keyring-base64:").and_then(|t| STANDARD.decode(t.trim()).ok());
     let parsed: Value = serde_json::from_slice(plain.as_deref().unwrap_or(raw.as_bytes())).unwrap_or(Value::Null);
-    let mut email = search(&parsed, "email").unwrap_or_default().to_string();
-    if email.is_empty() {
-        email = search(&parsed, "id_token").map(email_of).unwrap_or_default();
-    }
+    let email = ["id_token_email", "email"].iter().find_map(|n| search(&parsed, n)).map(String::from);
+    let email = email.or_else(|| search(&parsed, "id_token").map(email_of)).unwrap_or_default();
     let identity = if email.is_empty() { search(&parsed, "refresh_token").map(fingerprint) } else { Some(email.clone()) };
     let name = if email.is_empty() { "Tài khoản Google".to_string() } else { email.clone() };
-    let mut found = Found::new(Kind::Account, name, json!({ "raw": raw }));
+    let mut found = Found::new(Kind::Account, name, json!({ "raw": raw, "unified": unified }));
     found.identity = identity.unwrap_or_default();
     found.email = email;
     Ok(Some(found))
+}
+
+/// The login agy uses, then the one left in its other entry.
+fn logins(paths: &Paths, creds: &dyn Creds) -> Res<(Option<Found>, Option<Found>)> {
+    let unified = marker(paths).exists();
+    let (current, other) = (read_slot(creds, unified)?, read_slot(creds, !unified)?);
+    Ok(if current.is_some() { (current, other) } else { (other, None) })
+}
+
+pub fn login(paths: &Paths, creds: &dyn Creds) -> Res<Option<Found>> {
+    Ok(logins(paths, creds)?.0)
 }
 
 /// Identities are saved in the clear, so a token is hashed first.
@@ -52,12 +73,30 @@ fn fingerprint(token: &str) -> String {
     util::hex(&Sha256::digest(token.as_bytes())[..12])
 }
 
-pub fn clear_login(creds: &dyn Creds) -> Res<()> {
-    creds.delete(SERVICE, ACCOUNT)
+fn remove_marker(paths: &Paths) -> Res<()> {
+    match std::fs::remove_file(marker(paths)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("không chuyển được phiên Antigravity: {e}")),
+        _ => Ok(()),
+    }
 }
 
-pub fn restore_login(creds: &dyn Creds, secret: &Value) -> Res<()> {
-    creds.set(SERVICE, ACCOUNT, secret["raw"].as_str().ok_or("thông tin đăng nhập đã lưu bị hỏng")?)
+pub fn clear_login(paths: &Paths, creds: &dyn Creds) -> Res<()> {
+    creds.delete(SERVICE, UNIFIED)?;
+    creds.delete(SERVICE, ACCOUNT)?;
+    remove_marker(paths)
+}
+
+/// Puts a login back in the kind of entry it came from.
+pub fn restore_login(paths: &Paths, creds: &dyn Creds, secret: &Value) -> Res<()> {
+    let raw = secret["raw"].as_str().ok_or("thông tin đăng nhập đã lưu bị hỏng")?;
+    let unified = secret["unified"].as_bool().unwrap_or(false);
+    creds.set(SERVICE, slot(unified), raw)?;
+    if unified {
+        if marker(paths).exists() { Ok(()) } else { util::write(&marker(paths), b"") }
+    } else {
+        creds.delete(SERVICE, UNIFIED)?;
+        remove_marker(paths)
+    }
 }
 
 fn uses_key(paths: &Paths) -> Res<bool> {
@@ -65,11 +104,11 @@ fn uses_key(paths: &Paths) -> Res<bool> {
 }
 
 pub fn live(paths: &Paths, creds: &dyn Creds) -> Res<Live> {
-    let login = login(creds)?;
+    let (login, other) = logins(paths, creds)?;
     if !uses_key(paths)? {
-        return Ok(Live { active: login, others: vec![] });
+        return Ok(Live { active: login, others: other.into_iter().collect() });
     }
-    let others = login.into_iter().collect();
+    let others = login.into_iter().chain(other).collect();
     let (key, base_url) = env::current(paths)?;
     if key.is_empty() {
         return Ok(Live { active: None, others });
@@ -80,12 +119,6 @@ pub fn live(paths: &Paths, creds: &dyn Creds) -> Res<Live> {
     let mut found = Found::new(kind, name, json!({ "key": key }));
     found.base_url = base_url;
     Ok(Live { active: Some(found), others })
-}
-
-pub fn warning(paths: &Paths) -> Option<String> {
-    (cfg!(windows) && paths.home.join(".gemini/antigravity-unified-session").exists()).then(|| {
-        "Bản Antigravity này còn lưu phiên đăng nhập ở một nơi khác mà ứng dụng chưa hỗ trợ, chuyển tài khoản có thể không có tác dụng.".into()
-    })
 }
 
 /// Selects the Google login (`true`) or the API key in agy's settings.
@@ -105,7 +138,7 @@ pub fn select_login(paths: &Paths, login: bool) -> Res<()> {
 pub fn apply(paths: &Paths, creds: &dyn Creds, profile: &Profile, secret: &Value) -> Res<()> {
     util::read_json(&paths.agy_settings)?;
     if profile.kind == Kind::Account {
-        restore_login(creds, secret)?;
+        restore_login(paths, creds, secret)?;
         select_login(paths, true)?;
         return env::set(paths, "", "");
     }
