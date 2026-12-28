@@ -185,6 +185,7 @@ impl Core {
             None => Vec::new(),
         };
         let mut core = Self { paths, creds, profiles, vault };
+        core.settle_claude()?;
         if first_run {
             // Accounts already in use show up without any setup. An agent whose
             // configuration cannot be read reports it in `view`.
@@ -196,6 +197,55 @@ impl Core {
         Ok(core)
     }
 
+    /// Claude has one fixed entry for its own login. Versions up to 0.1.1 kept copies
+    /// of Claude logins in the vault: delete them. Claude Code's login is not touched.
+    fn settle_claude(&mut self) -> Res<()> {
+        let is_login = |p: &Profile| p.agent == Agent::Claude && p.kind == Kind::Account;
+        let old: Vec<Profile> =
+            self.profiles.iter().filter(|p| is_login(p) && p.id != claude::LOGIN).cloned().collect();
+        for profile in &old {
+            self.vault.remove(&profile.id)?;
+        }
+        if old.is_empty() && self.profiles.iter().any(is_login) {
+            return Ok(());
+        }
+        let mut found = Found::new(Kind::Account, claude::LOGIN_NAME, Value::Null);
+        if let [only] = &old[..] {
+            found.model = only.model.clone();
+            found.env = only.env.clone();
+            if only.name != only.email {
+                found.name = only.name.clone();
+            }
+        }
+        self.profiles.retain(|p| !is_login(p));
+        self.profiles.insert(
+            0,
+            Profile {
+                id: claude::LOGIN.into(),
+                agent: Agent::Claude,
+                kind: Kind::Account,
+                name: found.name,
+                email: String::new(),
+                identity: claude::LOGIN.into(),
+                base_url: String::new(),
+                model: found.model,
+                auth_style: AuthStyle::default(),
+                env: found.env,
+                provider: String::new(),
+                hint: String::new(),
+            },
+        );
+        self.save()
+    }
+
+    /// What `apply` writes for an account. Claude's own login has nothing saved.
+    fn secret(&self, profile: &Profile) -> Res<&Value> {
+        if profile.id == claude::LOGIN {
+            return Ok(&Value::Null);
+        }
+        self.vault.get(&profile.id).ok_or_else(|| "tài khoản này chưa có thông tin đăng nhập".into())
+    }
+
     fn save(&self) -> Res<()> {
         let text = serde_json::to_string_pretty(&self.profiles).map_err(|e| e.to_string())?;
         util::write(&self.paths.data.join("profiles.json"), text.as_bytes())
@@ -203,7 +253,7 @@ impl Core {
 
     fn live(&self, agent: Agent) -> Res<Live> {
         match agent {
-            Agent::Claude => claude::live(&self.paths, &*self.creds),
+            Agent::Claude => claude::live(&self.paths),
             Agent::Codex => codex::live(&self.paths),
             Agent::Antigravity => antigravity::live(&self.paths, &*self.creds),
         }
@@ -230,7 +280,7 @@ impl Core {
     pub fn keep(&mut self, agent: Agent, found: Found) -> Res<String> {
         if let Some(at) = self.position(agent, &found) {
             let id = self.profiles[at].id.clone();
-            if found.kind == Kind::Account {
+            if found.kind == Kind::Account && agent != Agent::Claude {
                 self.vault.set(&id, found.secret)?;
                 if !found.email.is_empty() && self.profiles[at].email != found.email {
                     self.profiles[at].email = found.email;
@@ -284,9 +334,8 @@ impl Core {
         } else if unused {
             let secret = self.vault.get(&id).ok_or("không lưu được đăng nhập")?;
             match agent {
-                Agent::Claude => claude::store_login(&self.paths, &*self.creds, &secret["oauth"])?,
                 Agent::Antigravity => antigravity::restore_login(&self.paths, &*self.creds, secret)?,
-                Agent::Codex => {}
+                Agent::Claude | Agent::Codex => {}
             }
         }
         Ok(id)
@@ -331,7 +380,7 @@ impl Core {
     fn apply(&self, id: &str, previous: Option<&str>) -> Res<()> {
         let profile = self.find(id)?;
         let previous = previous.and_then(|id| self.find(id).ok());
-        let secret = self.vault.get(id).ok_or("tài khoản này chưa có thông tin đăng nhập")?;
+        let secret = self.secret(profile)?;
         if profile.kind != Kind::Account && key_of(secret).is_empty() {
             return Err("tài khoản này chưa có API key, hãy sửa và nhập key".into());
         }
@@ -343,7 +392,7 @@ impl Core {
                     .filter(|p| p.agent == Agent::Claude)
                     .flat_map(|p| p.env.keys().map(String::as_str))
                     .collect();
-                claude::apply(&self.paths, &*self.creds, profile, secret, &owned)
+                claude::apply(&self.paths, profile, secret, &owned)
             }
             Agent::Codex => codex::apply(&self.paths, profile, secret, previous),
             Agent::Antigravity => antigravity::apply(&self.paths, &*self.creds, profile, secret),
@@ -409,7 +458,7 @@ impl Core {
         let in_use = active.as_deref() == Some(&id);
         let old = self.find(&id)?.clone();
         // Variables this edit removes must also leave Claude's settings.
-        if in_use && old.kind != Kind::Account && agent == Agent::Claude {
+        if in_use && agent == Agent::Claude {
             claude::forget_env(&self.paths, old.env.keys().map(String::as_str))?;
         }
         if old.kind != Kind::Account && !key.is_empty() {
@@ -429,9 +478,9 @@ impl Core {
         self.save()?;
         if in_use {
             // Codex compares against the outgoing model, so hand it the old values.
-            let secret = self.vault.get(&id).ok_or("tài khoản này chưa có thông tin đăng nhập")?;
             if agent == Agent::Codex {
-                codex::apply(&self.paths, self.find(&id)?, secret, Some(&old))?;
+                let profile = self.find(&id)?;
+                codex::apply(&self.paths, profile, self.secret(profile)?, Some(&old))?;
             } else {
                 self.apply(&id, None)?;
             }
@@ -441,6 +490,9 @@ impl Core {
 
     /// Forgets a saved account. The agent itself is left as it is.
     pub fn remove(&mut self, id: &str) -> Res<()> {
+        if id == claude::LOGIN {
+            return Err("đây là đăng nhập của Claude Code, hãy đăng xuất trong Claude Code nếu cần".into());
+        }
         let agent = self.find(id)?.agent;
         let active = self.live(agent)?.active.and_then(|f| self.position(agent, &f));
         if active.is_some_and(|i| self.profiles[i].id == id) {

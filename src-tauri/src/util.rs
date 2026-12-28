@@ -19,8 +19,6 @@ pub struct Paths {
     pub data: PathBuf,
     pub claude_dir: PathBuf,
     pub claude_json: PathBuf,
-    /// Keychain service of the Claude login; `None` where Claude uses a file.
-    pub claude_service: Option<String>,
     pub codex_home: PathBuf,
     pub agy_settings: PathBuf,
     pub home: PathBuf,
@@ -29,28 +27,19 @@ pub struct Paths {
 impl Paths {
     pub fn system(home: PathBuf, data: PathBuf) -> Self {
         let dir = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
-        let service = "Claude Code-credentials";
-        let (claude_dir, claude_json, service) = match dir("CLAUDE_CONFIG_DIR") {
-            Some(d) => (d.clone(), d.join(".claude.json"), claude_service_for(&d)),
-            None => (home.join(".claude"), home.join(".claude.json"), service.to_string()),
+        let (claude_dir, claude_json) = match dir("CLAUDE_CONFIG_DIR") {
+            Some(d) => (d.clone(), d.join(".claude.json")),
+            None => (home.join(".claude"), home.join(".claude.json")),
         };
         Self {
             data,
             claude_dir,
             claude_json,
-            claude_service: cfg!(target_os = "macos").then_some(service),
             codex_home: dir("CODEX_HOME").unwrap_or_else(|| home.join(".codex")),
             agy_settings: home.join(".gemini/antigravity-cli/settings.json"),
             home,
         }
     }
-}
-
-/// Claude Code keys its Keychain entry to a custom `CLAUDE_CONFIG_DIR`.
-pub fn claude_service_for(dir: &Path) -> String {
-    use sha2::{Digest, Sha256};
-    let hash = Sha256::digest(dir.to_string_lossy().as_bytes());
-    format!("Claude Code-credentials-{}", &hex(&hash)[..8])
 }
 
 pub fn hex(bytes: &[u8]) -> String {

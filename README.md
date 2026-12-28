@@ -16,11 +16,11 @@ Chuyển nhanh ngay từ biểu tượng trên thanh menu:
 
 <sub>Ảnh minh hoạ với dữ liệu mẫu. Nền thật là hiệu ứng kính của hệ thống, thay đổi theo hình nền máy bạn.</sub>
 
-Mỗi agent lưu được nhiều tài khoản, thuộc ba loại:
+Mỗi agent có thể dùng ba loại tài khoản:
 
 | Loại | Ví dụ |
 | --- | --- |
-| Tài khoản cá nhân | Claude Pro/Max, ChatGPT, Google, đăng nhập qua trình duyệt |
+| Tài khoản cá nhân | ChatGPT, Google (đăng nhập từ ứng dụng); Claude (đăng nhập trong Claude Code) |
 | API chính chủ | Key của Anthropic, OpenAI, Gemini |
 | Proxy công ty | URL LLM proxy và key công ty cấp |
 
@@ -44,9 +44,15 @@ brew install --cask agent-switcher
 ## Sử dụng
 
 1. Lần đầu mở, ứng dụng tự lấy các tài khoản đang dùng trên máy.
-2. Bấm **Thêm tài khoản** để thêm tài khoản khác. Đăng nhập Claude và Codex không làm mất tài khoản đang dùng.
+2. Bấm **Thêm tài khoản** để thêm tài khoản khác. Đăng nhập Codex không làm mất tài khoản đang dùng.
 3. Bấm **Dùng**, hoặc chọn tài khoản từ biểu tượng trên khay.
 4. Mở phiên agent mới. Phiên đang chạy có thể vẫn giữ tài khoản cũ.
+
+### Đăng nhập Claude cá nhân
+
+Ứng dụng **không đọc, không lưu và không thực hiện** đăng nhập Claude.ai, theo [quy định của Anthropic](https://code.claude.com/docs/en/legal-and-compliance). Hãy chạy `claude` rồi gõ `/login`. Mục **Đăng nhập của Claude Code** chỉ tắt API key hoặc proxy, để Claude Code quay về đăng nhập đó.
+
+Nếu cần nhiều tài khoản Claude, hãy dùng [`CLAUDE_CONFIG_DIR`](https://code.claude.com/docs/en/authentication) của Claude Code.
 
 Đóng cửa sổ thì ứng dụng vẫn chạy ở khay và giải phóng phần giao diện khỏi bộ nhớ.
 
@@ -58,7 +64,7 @@ brew install --cask agent-switcher
 
 | Agent | Nơi được ghi |
 | --- | --- |
-| Claude | Mục `env` trong `~/.claude/settings.json`, `~/.claude.json`, Keychain (macOS) hoặc `~/.claude/.credentials.json` (Windows) |
+| Claude | Mục `env` trong `~/.claude/settings.json`; khi dùng API key hoặc proxy: phần chấp nhận key trong `~/.claude.json` |
 | Codex | `~/.codex/auth.json`, `~/.codex/config.toml` |
 | Antigravity | Keychain hoặc Credential Manager, `~/.gemini/antigravity-cli/settings.json`; với API key: `~/.agent-switcher/env.sh` và một dòng trong `~/.zshrc` (macOS), biến môi trường người dùng (Windows) |
 

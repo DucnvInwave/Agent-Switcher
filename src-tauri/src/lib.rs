@@ -126,11 +126,6 @@ fn cancel_sign_in(state: State<App>) {
 }
 
 #[tauri::command]
-fn sign_in_code(state: State<App>, code: String) -> Res<()> {
-    state.login.send_code(&code)
-}
-
-#[tauri::command]
 fn open_url(app: AppHandle, url: String) -> Res<()> {
     if !url.starts_with("https://") {
         return Err("liên kết không hợp lệ".into());
@@ -311,7 +306,6 @@ pub fn run() {
             check_update,
             install_update,
             cancel_sign_in,
-            sign_in_code,
             open_url,
             autostart,
             set_autostart,

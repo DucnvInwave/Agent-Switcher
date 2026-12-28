@@ -1,6 +1,10 @@
-//! Claude Code. Its login is in the Keychain (macOS) or `.credentials.json`, the
-//! account it belongs to in `.claude.json`, and API access in the `env` block of
-//! `settings.json`, which outranks both the login and the shell's variables.
+//! Claude Code. Only the `env` block of `settings.json` is switched: a key there
+//! outranks Claude Code's own login, and clearing it brings that login back.
+//!
+//! The login itself is off limits. Anthropic does not let other apps collect, store
+//! or pass on Claude.ai credentials, or offer that sign-in, so nothing here may read
+//! or write the `Claude Code-credentials` Keychain entry, `.credentials.json` or
+//! CLAUDE_CODE_OAUTH_TOKEN. https://code.claude.com/docs/en/legal-and-compliance
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -8,7 +12,6 @@ use std::time::Duration;
 use serde_json::{Map, Value, json};
 
 use crate::core::{AuthStyle, Found, Kind, Live, Profile, key_of};
-use crate::secret::Creds;
 use crate::util::{self, Paths, Res};
 
 const BASE_URL: &str = "ANTHROPIC_BASE_URL";
@@ -19,8 +22,12 @@ const MODEL: &str = "ANTHROPIC_MODEL";
 
 /// Always written, empty when unused: an empty value here disables the same
 /// variable exported by the shell, which would otherwise win over the login.
-const CREDENTIALS: [&str; 4] = [BASE_URL, TOKEN, API_KEY, OAUTH];
+const CREDENTIALS: [&str; 3] = [BASE_URL, TOKEN, API_KEY];
 pub const CORE_ENV: [&str; 5] = [BASE_URL, TOKEN, API_KEY, OAUTH, MODEL];
+
+/// The one entry that stands for whatever Claude Code itself is signed in to.
+pub const LOGIN: &str = "claude-login";
+pub const LOGIN_NAME: &str = "Đăng nhập của Claude Code";
 
 /// Variables that usually belong to a proxy, imported and removed along with it.
 const PROXY_ENV: [&str; 8] = [
@@ -38,58 +45,19 @@ fn settings(paths: &Paths) -> PathBuf {
     paths.claude_dir.join("settings.json")
 }
 
-fn file(paths: &Paths) -> PathBuf {
-    paths.claude_dir.join(".credentials.json")
-}
-
-pub fn user() -> String {
-    std::env::var("USER").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| "claude-code-user".into())
-}
-
-fn parse(text: &str) -> Res<Map<String, Value>> {
-    serde_json::from_str(text).map_err(|_| "thông tin đăng nhập Claude có định dạng lạ".into())
-}
-
-/// The stored credentials. MCP logins sit next to the account's and must survive.
-fn credentials(paths: &Paths, creds: &dyn Creds) -> Res<Map<String, Value>> {
-    if let Some(service) = &paths.claude_service
-        && let Some(text) = creds.get(service, &user())?
-    {
-        return parse(&text);
-    }
-    util::read_json(&file(paths))
-}
-
 fn text<'a>(map: &'a Map<String, Value>, name: &str) -> &'a str {
     map.get(name).and_then(Value::as_str).unwrap_or_default()
 }
 
-pub fn login(paths: &Paths, creds: &dyn Creds) -> Res<Option<Found>> {
-    let stored = credentials(paths, creds)?;
-    let Some(oauth) = stored.get("claudeAiOauth").filter(|o| o["accessToken"].as_str().is_some_and(|t| !t.is_empty()))
-    else {
-        return Ok(None);
-    };
-    let account = util::read_json(&paths.claude_json)?.remove("oauthAccount").unwrap_or(Value::Null);
-    let email = account["emailAddress"].as_str().unwrap_or_default().to_string();
-    let name = if email.is_empty() { "Tài khoản Claude".to_string() } else { email.clone() };
-    let mut found = Found::new(Kind::Account, name, json!({ "oauth": oauth, "account": account }));
-    if let Some(user) = account["accountUuid"].as_str() {
-        // One person can belong to a personal and a team organization.
-        found.identity = format!("{user}/{}", account["organizationUuid"].as_str().unwrap_or_default());
-    }
-    found.email = email;
-    Ok(Some(found))
-}
-
-pub fn live(paths: &Paths, creds: &dyn Creds) -> Res<Live> {
-    let login = login(paths, creds)?;
+pub fn live(paths: &Paths) -> Res<Live> {
     let settings = util::read_json(&settings(paths))?;
     let empty = Map::new();
     let env = settings.get("env").and_then(Value::as_object).unwrap_or(&empty);
     let (token, api_key, base_url) = (text(env, TOKEN), text(env, API_KEY), text(env, BASE_URL));
     if token.is_empty() && api_key.is_empty() {
-        return Ok(Live { active: login, others: vec![] });
+        let mut login = Found::new(Kind::Account, LOGIN_NAME, Value::Null);
+        login.identity = LOGIN.into();
+        return Ok(Live { active: Some(login), others: vec![] });
     }
     let (key, style) = if token.is_empty() { (api_key, AuthStyle::ApiKey) } else { (token, AuthStyle::Bearer) };
     let base_url = base_url.trim_end_matches('/');
@@ -107,7 +75,7 @@ pub fn live(paths: &Paths, creds: &dyn Creds) -> Res<Live> {
         .iter()
         .filter_map(|n| Some((n.to_string(), env.get(*n)?.as_str()?.to_string())))
         .collect();
-    Ok(Live { active: Some(found), others: login.into_iter().collect() })
+    Ok(Live { active: Some(found), others: vec![] })
 }
 
 pub fn host(url: &str) -> String {
@@ -125,31 +93,27 @@ pub fn warning(paths: &Paths) -> Option<String> {
     })
 }
 
-pub fn apply(paths: &Paths, creds: &dyn Creds, profile: &Profile, secret: &Value, owned: &[&str]) -> Res<()> {
+pub fn apply(paths: &Paths, profile: &Profile, secret: &Value, owned: &[&str]) -> Res<()> {
     // Read everything first, so a malformed file stops the switch before it starts.
     let mut settings_map = util::read_json(&settings(paths))?;
     util::read_json(&paths.claude_json)?;
 
-    if profile.kind == Kind::Account {
-        store_login(paths, creds, &secret["oauth"])?;
-    }
-    update_claude_json(paths, |state| {
-        if profile.kind == Kind::Account {
-            match &secret["account"] {
-                Value::Null => drop(state.remove("oauthAccount")),
-                account => drop(state.insert("oauthAccount".into(), account.clone())),
-            }
-        } else {
+    if profile.kind != Kind::Account {
+        update_claude_json(paths, |state| {
             approve(state, key_of(secret));
-        }
-        // Without it Claude Code opens its first-run setup and asks for a login.
-        state.insert("hasCompletedOnboarding".into(), true.into());
-    })?;
+            // Without it Claude Code opens its first-run setup and asks for a login.
+            state.insert("hasCompletedOnboarding".into(), true.into());
+        })?;
+    }
 
     let env = settings_map.entry("env").or_insert_with(|| json!({}));
     let env = env.as_object_mut().ok_or("mục env trong settings.json không hợp lệ")?;
     for name in PROXY_ENV.iter().chain(owned).chain([&MODEL]) {
         env.shift_remove(*name);
+    }
+    // Left empty by earlier versions, which would disable the user's own token.
+    if env.get(OAUTH).and_then(Value::as_str) == Some("") {
+        env.shift_remove(OAUTH);
     }
     for name in CREDENTIALS {
         env.insert(name.into(), "".into());
@@ -180,18 +144,6 @@ pub fn forget_env<'a>(paths: &Paths, names: impl Iterator<Item = &'a str>) -> Re
         }
     }
     util::write_json(&settings(paths), &map)
-}
-
-pub fn store_login(paths: &Paths, creds: &dyn Creds, oauth: &Value) -> Res<()> {
-    let mut stored = credentials(paths, creds)?;
-    stored.insert("claudeAiOauth".into(), oauth.clone());
-    match &paths.claude_service {
-        Some(service) => {
-            let text = serde_json::to_string(&stored).map_err(|e| e.to_string())?;
-            creds.set(service, &user(), &text)
-        }
-        None => util::write_json(&file(paths), &stored),
-    }
 }
 
 /// Claude Code asks once whether to use a key it has not seen; answer it here.

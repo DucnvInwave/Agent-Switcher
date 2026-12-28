@@ -7,6 +7,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 
 use crate::agents::{antigravity, claude, codex};
+use crate::core::Found;
 use crate::core::{Agent, AuthStyle, Core, Draft, Kind};
 use crate::secret::Creds;
 use crate::util::{self, Paths, Res};
@@ -41,14 +42,12 @@ impl Drop for Machine {
 }
 
 impl Machine {
-    /// `keychain`: Claude's login is in the system store (macOS) or a file (Windows).
-    fn new(keychain: bool) -> Self {
+    fn new() -> Self {
         let root = std::env::temp_dir().join(format!("agent-switcher-{}", util::hex(&util::random::<6>().unwrap())));
         let paths = Paths {
             data: root.join("data"),
             claude_dir: root.join(".claude"),
             claude_json: root.join(".claude.json"),
-            claude_service: keychain.then(|| "Claude Code-credentials".into()),
             codex_home: root.join(".codex"),
             agy_settings: root.join(".gemini/antigravity-cli/settings.json"),
             home: root.clone(),
@@ -69,31 +68,12 @@ impl Machine {
         Value::Object(util::read_json(&self.root.join(path)).unwrap())
     }
 
+    fn json_list(&self, path: &str) -> Vec<Value> {
+        serde_json::from_str(&self.text(path)).unwrap()
+    }
+
     fn text(&self, path: &str) -> String {
         fs::read_to_string(self.root.join(path)).unwrap()
-    }
-
-    fn claude_login(&self, user: &str, token: &str) {
-        let stored = json!({
-            "claudeAiOauth": { "accessToken": token, "refreshToken": format!("r-{token}") },
-            "mcpOAuth": { "server": "keep" },
-        });
-        match &self.paths.claude_service {
-            Some(service) => self.creds.set(service, &claude::user(), &stored.to_string()).unwrap(),
-            None => self.put(".claude/.credentials.json", &stored.to_string()),
-        }
-        let state = json!({
-            "projects": { "keep": 1 },
-            "oauthAccount": { "accountUuid": user, "organizationUuid": "org", "emailAddress": format!("{user}@example.com") },
-        });
-        self.put(".claude.json", &state.to_string());
-    }
-
-    fn claude_stored(&self) -> Value {
-        match &self.paths.claude_service {
-            Some(service) => serde_json::from_str(&self.creds.get(service, &claude::user()).unwrap().unwrap()).unwrap(),
-            None => self.json(".claude/.credentials.json"),
-        }
     }
 }
 
@@ -124,96 +104,132 @@ fn codex_login(account: &str, email: &str) -> String {
         .to_string()
 }
 
-#[test]
-fn claude_switches_between_personal_and_proxy() {
-    for keychain in [true, false] {
-        let m = Machine::new(keychain);
-        m.claude_login("me", "t1");
-        m.put(".claude/settings.json", r#"{"theme":"dark","env":{"MINE":"1"},"hooks":{"Stop":[]}}"#);
-        let mut core = m.open();
-        let personal = active(&core, Agent::Claude).unwrap();
+/// A credential store that fails the test if Claude's login is so much as read.
+struct NoClaude(Memory);
 
-        let mut work = draft(Agent::Claude, Kind::Proxy, "https://llm.example.com/v1/", "company-key-0001");
-        work.model = "opus".into();
-        work.env.insert("API_TIMEOUT_MS".into(), "9000".into());
-        let work = core.save_draft(work).unwrap();
-        core.activate(&work).unwrap();
-        assert_eq!(active(&core, Agent::Claude), Some(work.clone()));
-        let settings = m.json(".claude/settings.json");
-        assert_eq!(settings["env"]["ANTHROPIC_BASE_URL"], "https://llm.example.com");
-        assert_eq!(settings["env"]["ANTHROPIC_AUTH_TOKEN"], "company-key-0001");
-        assert_eq!(settings["env"]["ANTHROPIC_API_KEY"], "");
-        assert_eq!(settings["env"]["ANTHROPIC_MODEL"], "opus");
-        assert_eq!(settings["env"]["API_TIMEOUT_MS"], "9000");
-
-        core.activate(&personal).unwrap();
-        assert_eq!(active(&core, Agent::Claude), Some(personal));
-        let settings = m.json(".claude/settings.json");
-        assert_eq!(settings["env"]["ANTHROPIC_AUTH_TOKEN"], "");
-        assert_eq!(settings["env"]["ANTHROPIC_BASE_URL"], "");
-        assert!(settings["env"].get("ANTHROPIC_MODEL").is_none() && settings["env"].get("API_TIMEOUT_MS").is_none());
-        assert_eq!((&settings["theme"], &settings["env"]["MINE"]), (&json!("dark"), &json!("1")));
-        assert!(settings["hooks"]["Stop"].is_array());
-        assert_eq!(m.claude_stored()["mcpOAuth"]["server"], "keep");
-        assert_eq!(m.json(".claude.json")["projects"]["keep"], 1);
+impl Creds for NoClaude {
+    fn get(&self, service: &str, account: &str) -> Res<Option<String>> {
+        assert!(!service.contains("Claude"), "read {service}");
+        self.0.get(service, account)
+    }
+    fn set(&self, service: &str, account: &str, value: &str) -> Res<()> {
+        assert!(!service.contains("Claude"), "wrote {service}");
+        self.0.set(service, account, value)
+    }
+    fn delete(&self, service: &str, account: &str) -> Res<()> {
+        assert!(!service.contains("Claude"), "deleted {service}");
+        self.0.delete(service, account)
     }
 }
 
 #[test]
-fn claude_keeps_rotated_tokens_and_unknown_logins() {
-    let m = Machine::new(true);
-    m.claude_login("me", "t1");
+fn claude_switches_without_touching_its_login() {
+    let m = Machine::new();
+    let creds = Arc::new(NoClaude(Memory::default()));
+    // Not JSON: reading it as a login would fail, writing it would change it.
+    m.put(".claude/.credentials.json", "SECRET-LOGIN");
+    m.put(".claude.json", r#"{"projects":{"keep":1},"oauthAccount":{"emailAddress":"me@example.com"}}"#);
+    m.put(
+        ".claude/settings.json",
+        r#"{"theme":"dark","env":{"MINE":"1","CLAUDE_CODE_OAUTH_TOKEN":"SECRET-SETUP"},"hooks":{"Stop":[]}}"#,
+    );
+    let mut core = Core::open(m.paths.clone(), creds.clone()).unwrap();
+    assert_eq!(active(&core, Agent::Claude).as_deref(), Some(claude::LOGIN));
+
+    let mut work = draft(Agent::Claude, Kind::Proxy, "https://llm.example.com/v1/", "company-key-0001");
+    work.model = "opus".into();
+    work.env.insert("API_TIMEOUT_MS".into(), "9000".into());
+    let work = core.save_draft(work).unwrap();
+    let before = m.text(".claude.json");
+    core.activate(&work).unwrap();
+    assert_eq!(active(&core, Agent::Claude), Some(work));
+    let env = m.json(".claude/settings.json")["env"].clone();
+    assert_eq!(env["ANTHROPIC_BASE_URL"], "https://llm.example.com");
+    assert_eq!((&env["ANTHROPIC_AUTH_TOKEN"], &env["ANTHROPIC_API_KEY"]), (&json!("company-key-0001"), &json!("")));
+    assert_eq!((&env["ANTHROPIC_MODEL"], &env["API_TIMEOUT_MS"]), (&json!("opus"), &json!("9000")));
+    assert_ne!(m.text(".claude.json"), before); // the key is approved there
+
+    let before = m.text(".claude.json");
+    core.activate(claude::LOGIN).unwrap();
+    assert_eq!(active(&core, Agent::Claude).as_deref(), Some(claude::LOGIN));
+    let settings = m.json(".claude/settings.json");
+    let env = &settings["env"];
+    assert_eq!((&env["ANTHROPIC_AUTH_TOKEN"], &env["ANTHROPIC_BASE_URL"]), (&json!(""), &json!("")));
+    assert!(env.get("ANTHROPIC_MODEL").is_none() && env.get("API_TIMEOUT_MS").is_none());
+    assert_eq!((&settings["theme"], &env["MINE"]), (&json!("dark"), &json!("1")));
+    assert!(settings["hooks"]["Stop"].is_array());
+    assert_eq!(env["CLAUDE_CODE_OAUTH_TOKEN"], "SECRET-SETUP");
+    assert_eq!(m.text(".claude.json"), before);
+    assert_eq!(m.json(".claude.json")["oauthAccount"]["emailAddress"], "me@example.com");
+    assert_eq!(m.text(".claude/.credentials.json"), "SECRET-LOGIN");
+
+    assert!(core.remove(claude::LOGIN).is_err());
+    assert!(core.save_draft(draft(Agent::Claude, Kind::Account, "", "")).is_err());
+    let saved = m.text("data/profiles.json");
+    assert!(!saved.contains("SECRET") && !saved.contains("me@example.com"));
+    assert!(core.vault.get(claude::LOGIN).is_none());
+}
+
+#[test]
+fn claude_api_keys_are_approved() {
+    let m = Machine::new();
     let mut core = m.open();
-    let me = active(&core, Agent::Claude).unwrap();
-    m.claude_login("other", "o1"); // `/login` made outside the app
     let api = core.save_draft(draft(Agent::Claude, Kind::Api, "", "sk-ant-0123456789abcdefghijklmnop")).unwrap();
     core.activate(&api).unwrap();
-    assert_eq!(core.profiles.len(), 3);
-    let approved = &m.json(".claude.json")["customApiKeyResponses"]["approved"];
-    assert_eq!(approved, &json!(["6789abcdefghijklmnop"]));
+    assert_eq!(m.json(".claude.json")["customApiKeyResponses"]["approved"], json!(["6789abcdefghijklmnop"]));
+}
 
-    core.activate(&me).unwrap();
-    assert_eq!(m.claude_stored()["claudeAiOauth"]["accessToken"], "t1");
-    assert_eq!(m.json(".claude.json")["oauthAccount"]["accountUuid"], "me");
-    m.claude_login("me", "t2"); // rotated by Claude Code
-    core.activate(&api).unwrap();
-    core.activate(&me).unwrap();
-    assert_eq!(m.claude_stored()["claudeAiOauth"]["accessToken"], "t2");
-    assert_eq!(core.profiles.len(), 3);
+#[test]
+fn claude_logins_saved_by_older_versions_are_deleted() {
+    let m = Machine::new();
+    let mut core = m.open();
+    let proxy = core.save_draft(draft(Agent::Claude, Kind::Proxy, "https://a.example.com", "key-aaaaaaaaaaaa")).unwrap();
+    let mut codex = Found::new(Kind::Account, "ChatGPT", json!({ "auth": {} }));
+    codex.identity = "codex".into();
+    let codex = core.keep(Agent::Codex, codex).unwrap();
+    // The state 0.1.1 leaves: ordinary entries with tokens in the vault.
+    let mut list = m.json_list("data/profiles.json");
+    list.retain(|p| p["id"] != claude::LOGIN);
+    for id in ["old1", "old2"] {
+        core.vault.set(id, json!({ "oauth": { "accessToken": "t" }, "account": {} })).unwrap();
+        let mut old = list[0].clone();
+        for (name, value) in [("id", id), ("agent", "claude"), ("kind", "account"), ("name", "x"), ("email", "x@y.z")] {
+            old[name] = value.into();
+        }
+        list.push(old);
+    }
+    m.put("data/profiles.json", &json!(list).to_string());
 
-    // Signing in again replaces the older login, in use or not.
-    for before in [&me, &api] {
-        core.activate(before).unwrap();
-        let live = claude::live(&m.paths, &*m.creds).unwrap();
-        let mut again = live.active.into_iter().chain(live.others).find(|f| f.kind == Kind::Account).unwrap();
-        let token = format!("fresh-{before}");
-        again.secret["oauth"]["accessToken"] = token.clone().into();
-        assert_eq!(core.signed_in(Agent::Claude, again).unwrap(), me);
-        core.activate(&me).unwrap();
-        assert_eq!(m.claude_stored()["claudeAiOauth"]["accessToken"], token);
+    for _ in 0..2 {
+        let core = m.open();
+        assert!(core.vault.get("old1").is_none() && core.vault.get("old2").is_none());
+        assert!(core.vault.get(&proxy).is_some() && core.vault.get(&codex).is_some());
+        assert_eq!(core.profiles.len(), 3);
+        assert_eq!(core.profiles.iter().filter(|p| p.id == claude::LOGIN).count(), 1);
+        assert!(!m.text("data/profiles.json").contains("x@y.z"));
     }
 }
 
 #[test]
 fn claude_imports_an_existing_proxy() {
-    let m = Machine::new(true);
+    let m = Machine::new();
     m.put(
         ".claude/settings.json",
         r#"{"env":{"ANTHROPIC_BASE_URL":"https://llm.example.com","ANTHROPIC_AUTH_TOKEN":"abcdefghijklmnop","API_TIMEOUT_MS":"5"}}"#,
     );
     let core = m.open();
-    let profile = &core.profiles[0];
+    let profile = core.profiles.iter().find(|p| p.kind == Kind::Proxy).unwrap();
     assert_eq!((profile.kind, profile.name.as_str(), profile.hint.as_str()), (Kind::Proxy, "llm.example.com", "mnop"));
     assert_eq!(profile.env["API_TIMEOUT_MS"], "5");
     assert_eq!(active(&core, Agent::Claude), Some(profile.id.clone()));
     let saved = m.text("data/profiles.json") + &m.text("data/vault");
     assert!(!saved.contains("abcdefghijklmnop"));
-    assert_eq!(m.open().profiles.len(), 1);
+    assert_eq!(m.open().profiles.len(), 2);
 }
 
 #[test]
 fn codex_switches_and_keeps_the_rest_of_the_config() {
-    let m = Machine::new(true);
+    let m = Machine::new();
     m.put(".codex/auth.json", &codex_login("acc", "me@example.com"));
     m.put(
         ".codex/config.toml",
@@ -222,7 +238,7 @@ fn codex_switches_and_keeps_the_rest_of_the_config() {
     let mut core = m.open();
     let corp = active(&core, Agent::Codex).unwrap();
     assert_eq!(core.find(&corp).unwrap().name, "Corp");
-    let me = core.profiles.iter().find(|p| p.kind == Kind::Account).unwrap().id.clone();
+    let me = core.profiles.iter().find(|p| p.agent == Agent::Codex && p.kind == Kind::Account).unwrap().id.clone();
 
     core.activate(&me).unwrap();
     let config = m.text(".codex/config.toml");
@@ -237,20 +253,20 @@ fn codex_switches_and_keeps_the_rest_of_the_config() {
     assert!(config.contains("X-Team") && config.contains("requires_openai_auth = true"), "{config}");
     assert_eq!(m.json(".codex/auth.json")["OPENAI_API_KEY"], "corp-key-123456");
     assert_eq!(active(&core, Agent::Codex), Some(corp.clone()));
-    assert_eq!(core.profiles.len(), 2);
+    assert_eq!(core.profiles.len(), 3);
 
     let api = core.save_draft(draft(Agent::Codex, Kind::Api, "", "sk-openai-123456")).unwrap();
     core.activate(&api).unwrap();
     assert!(!m.text(".codex/config.toml").contains("agent-switcher"));
     core.activate(&me).unwrap();
     assert_eq!(codex::login(&m.paths).unwrap().unwrap().email, "me@example.com");
-    assert_eq!(core.profiles.len(), 3);
+    assert_eq!(core.profiles.len(), 4);
 }
 
 #[test]
 #[cfg(not(windows))] // the key is in the real user environment there
 fn antigravity_switches_between_google_and_key() {
-    let m = Machine::new(true);
+    let m = Machine::new();
     m.creds.set("gemini", "antigravity", r#"{"token":{"refresh_token":"g1"},"email":"g@example.com"}"#).unwrap();
     m.put(".gemini/antigravity-cli/settings.json", r#"{"theme":"x"}"#);
     m.put(".zshrc", "export A=1");
@@ -275,13 +291,13 @@ fn antigravity_switches_between_google_and_key() {
     assert_eq!(m.json(".gemini/antigravity-cli/settings.json"), json!({ "theme": "x" }));
     assert!(!fs::read_to_string(script).unwrap().contains("GEMINI"));
     assert_eq!(active(&core, Agent::Antigravity), Some(google));
-    assert_eq!(core.profiles.len(), 2);
+    assert_eq!(core.profiles.len(), 3);
 }
 
 #[test]
 fn antigravity_switches_between_unified_and_classic_logins() {
     use base64::engine::general_purpose::STANDARD;
-    let m = Machine::new(true);
+    let m = Machine::new();
     let unified = |mail: &str, token: &str| {
         let login = json!({ "token": { "refresh_token": token }, "unified": true, "id_token_email": mail });
         format!("go-keyring-base64:{}", STANDARD.encode(login.to_string()))
@@ -304,7 +320,7 @@ fn antigravity_switches_between_unified_and_classic_logins() {
     assert_eq!(active(&core, Agent::Antigravity), Some(new));
     assert!(marker.exists());
     assert_eq!(slot("antigravity-unified"), Some(unified("new@example.com", "rotated")));
-    assert_eq!(core.profiles.len(), 2);
+    assert_eq!(core.profiles.len(), 3);
 
     antigravity::clear_login(&m.paths, &*m.creds).unwrap();
     assert!(antigravity::login(&m.paths, &*m.creds).unwrap().is_none() && !marker.exists());
@@ -312,7 +328,7 @@ fn antigravity_switches_between_unified_and_classic_logins() {
 
 #[test]
 fn a_malformed_file_is_never_overwritten() {
-    let m = Machine::new(true);
+    let m = Machine::new();
     m.put(".claude/settings.json", "{ broken");
     m.put(".codex/config.toml", "= broken");
     let mut core = m.open();
@@ -327,7 +343,7 @@ fn a_malformed_file_is_never_overwritten() {
 
 #[test]
 fn editing_and_removing() {
-    let m = Machine::new(true);
+    let m = Machine::new();
     let mut core = m.open();
     let mut first = draft(Agent::Claude, Kind::Proxy, "https://a.example.com", "key-aaaaaaaaaaaa");
     first.env.insert("FOO".into(), "1".into());
@@ -346,7 +362,7 @@ fn editing_and_removing() {
     let other = core.save_draft(draft(Agent::Claude, Kind::Api, "", "sk-bbbbbbbbbbbbb")).unwrap();
     core.activate(&other).unwrap();
     core.remove(&id).unwrap();
-    assert_eq!(m.open().profiles.len(), 1);
+    assert_eq!(m.open().profiles.len(), 2);
 
     for url in ["", "ftp://x", "https://", "https://a b", "https://a\"b"] {
         assert!(core.save_draft(draft(Agent::Claude, Kind::Proxy, url, "k")).is_err(), "{url}");

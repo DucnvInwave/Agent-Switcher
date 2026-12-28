@@ -33,8 +33,7 @@ interface AgentView {
 }
 
 const ICONS: Record<AgentId, string> = { claude: claudeIcon, codex: codexIcon, antigravity: antigravityIcon };
-const ACCOUNT: Record<AgentId, string> = {
-  claude: "Gói Claude Pro, Max, Team hoặc Enterprise",
+const ACCOUNT: Record<Exclude<AgentId, "claude">, string> = {
   codex: "Gói ChatGPT của bạn",
   antigravity: "Tài khoản Google của bạn",
 };
@@ -117,6 +116,7 @@ async function refresh() {
 }
 
 function describe(profile: Profile) {
+  if (profile.agent === "claude" && profile.kind === "account") return "Đổi tài khoản: chạy claude rồi gõ /login";
   if (profile.kind === "account") {
     return ["Tài khoản cá nhân", profile.email !== profile.name && profile.email].filter(Boolean).join(" · ");
   }
@@ -140,7 +140,7 @@ function card(view: AgentView, profile: Profile) {
           toast(await invoke<string>("check_profile", { id: profile.id }).catch(message));
         }),
       iconButton("Sửa", "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z", () => editForm(view, profile.kind, profile)),
-      !active && iconButton("Xoá", "M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v5M14 11v5", () => confirmRemove(profile)),
+      !active && !(view.agent === "claude" && profile.kind === "account") && iconButton("Xoá", "M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v5M14 11v5", () => confirmRemove(profile)),
       active
         ? h("span", { class: "used" }, "Đang dùng")
         : h(
@@ -250,7 +250,7 @@ function chooseKind(view: AgentView) {
     h(
       "div",
       { class: "kinds" },
-      option(
+      view.agent !== "claude" && option(
         "Tài khoản cá nhân",
         view.installed ? `${ACCOUNT[view.agent]}, đăng nhập qua trình duyệt` : `Cần cài ${view.title} trước`,
         () => signIn(view),
@@ -258,6 +258,8 @@ function chooseKind(view: AgentView) {
       ),
       option(`API ${VENDOR[view.agent]}`, "Dùng API key chính chủ", () => editForm(view, "api")),
       option("Proxy công ty", "Dùng URL và key do công ty cấp", () => editForm(view, "proxy")),
+      view.agent === "claude" &&
+        h("p", { class: "muted" }, "Với tài khoản Claude cá nhân, hãy chạy claude trong terminal và gõ /login. Ứng dụng không đọc hay lưu đăng nhập này."),
     ),
     h("div", { class: "end", style: "margin-top:16px" }, h("button", { class: "btn", click: () => dialog.close() }, "Huỷ")),
   );
@@ -396,20 +398,6 @@ async function signIn(view: AgentView) {
     if (!url || !manual.hidden) return;
     manual.hidden = false;
     manual.append(h("button", { class: "link", style: "padding:0 0 14px", click: () => void invoke("open_url", { url }) }, "Trình duyệt không mở? Bấm vào đây"));
-    if (view.agent !== "claude") return;
-    const code = h("input", { autocomplete: "off", spellcheck: "false" });
-    const send = (event: Event) => {
-      event.preventDefault();
-      if (code.value.trim()) invoke("sign_in_code", { code: code.value }).catch((e) => toast(message(e)));
-    };
-    manual.append(
-      h(
-        "form",
-        { submit: send, style: "margin:0 0 16px" },
-        h("label", { class: "field" }, "Mã xác nhận", code, h("small", {}, "Chỉ cần nhập nếu trang web hiện mã.")),
-        h("div", { class: "end" }, h("button", { class: "btn", type: "submit" }, "Gửi mã")),
-      ),
-    );
   });
   try {
     agents = await invoke<AgentView[]>("sign_in", { agent: view.agent });

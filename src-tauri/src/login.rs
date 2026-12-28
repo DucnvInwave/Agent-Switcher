@@ -1,18 +1,19 @@
-//! Browser sign-in for a new account, without touching the login in use: Claude
-//! and Codex run their own login command against a throwaway configuration folder.
-//! Antigravity has a single slot, so it is emptied and put back if you cancel.
+//! Browser sign-in for a new account, without touching the login in use: Codex runs
+//! its own login command against a throwaway configuration folder. Antigravity has a
+//! single slot, so it is emptied and put back if you cancel. Claude is not offered:
+//! its sign-in belongs to Claude Code alone (see `agents::claude`).
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
-use std::process::{ChildStdin, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use crate::agents::{antigravity, claude, codex};
+use crate::agents::{antigravity, codex};
 use crate::core::{Agent, Core, Found, Kind};
 use crate::util::{self, Paths, Res};
 
@@ -22,7 +23,6 @@ const LIMIT: Duration = Duration::from_secs(600);
 pub struct Session {
     running: AtomicBool,
     cancelled: AtomicBool,
-    stdin: Mutex<Option<ChildStdin>>,
 }
 
 /// What the window shows while a sign-in runs.
@@ -38,14 +38,6 @@ impl Session {
         self.cancelled.store(true, Ordering::SeqCst);
     }
 
-    /// Hands Claude the code its page shows when it cannot return by itself.
-    pub fn send_code(&self, code: &str) -> Res<()> {
-        let mut stdin = self.stdin.lock().unwrap_or_else(|e| e.into_inner());
-        let stdin = stdin.as_mut().ok_or("không có đăng nhập nào đang chờ mã")?;
-        let line: String = code.trim().chars().filter(|c| !c.is_control()).collect();
-        writeln!(stdin, "{line}").map_err(|e| format!("không gửi được mã: {e}"))
-    }
-
     /// Blocks until the sign-in ends. Returns the new account's id.
     pub fn run(&self, core: &Mutex<Core>, agent: Agent, report: impl Fn(Progress) + Send + 'static) -> Res<String> {
         if self.running.swap(true, Ordering::SeqCst) {
@@ -53,12 +45,14 @@ impl Session {
         }
         self.cancelled.store(false, Ordering::SeqCst);
         let result = self.sign_in(core, agent, report);
-        *self.stdin.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.running.store(false, Ordering::SeqCst);
         result
     }
 
     fn sign_in(&self, core: &Mutex<Core>, agent: Agent, report: impl Fn(Progress) + Send + 'static) -> Res<String> {
+        if agent == Agent::Claude {
+            return Err("hãy đăng nhập trong Claude Code: chạy `claude` rồi gõ /login".into());
+        }
         let program = util::which(agent.program())
             .ok_or_else(|| format!("chưa cài {} (không tìm thấy lệnh `{}`)", agent.title(), agent.program()))?;
         report(Progress { agent, url: None });
@@ -72,26 +66,14 @@ impl Session {
         command.envs(util::shell_env());
         for (name, _) in std::env::vars_os().chain(util::shell_env().iter().map(|(k, v)| (k.into(), v.into()))) {
             let text = name.to_string_lossy();
-            if ["ANTHROPIC_", "CLAUDE", "OPENAI_", "CODEX_"].iter().any(|p| text.starts_with(p)) {
+            if ["OPENAI_", "CODEX_"].iter().any(|p| text.starts_with(p)) {
                 command.env_remove(name);
             }
         }
-        match agent {
-            Agent::Claude => command.args(["auth", "login", "--claudeai"]).env("CLAUDE_CONFIG_DIR", &scratch.dir),
-            _ => {
-                util::write(&scratch.dir.join("config.toml"), b"cli_auth_credentials_store = \"file\"\n")?;
-                command.arg("login").env("CODEX_HOME", &scratch.dir)
-            }
-        };
+        util::write(&scratch.dir.join("config.toml"), b"cli_auth_credentials_store = \"file\"\n")?;
+        command.arg("login").env("CODEX_HOME", &scratch.dir);
         self.wait(command, agent, report)?;
-        let found = match agent {
-            Agent::Claude => {
-                let creds = core.lock().unwrap_or_else(|e| e.into_inner()).creds.clone();
-                claude::login(&scratch.paths, &*creds)?
-            }
-            _ => codex::login(&scratch.paths)?,
-        };
-        let found = found.ok_or("đăng nhập chưa hoàn tất")?;
+        let found = codex::login(&scratch.paths)?.ok_or("đăng nhập chưa hoàn tất")?;
         core.lock().unwrap_or_else(|e| e.into_inner()).signed_in(agent, found)
     }
 
@@ -100,7 +82,6 @@ impl Session {
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         let mut child = command.spawn().map_err(|e| format!("không chạy được lệnh đăng nhập: {e}"))?;
-        *self.stdin.lock().unwrap_or_else(|e| e.into_inner()) = child.stdin.take();
 
         let report = Arc::new(Mutex::new(report));
         let watch = |stream: Box<dyn std::io::Read + Send>| {
@@ -225,9 +206,6 @@ impl Scratch {
             let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
         }
         let paths = Paths {
-            claude_dir: dir.clone(),
-            claude_json: dir.join(".claude.json"),
-            claude_service: base.claude_service.as_ref().map(|_| util::claude_service_for(&dir)),
             codex_home: dir.clone(),
             ..base.clone()
         };
@@ -237,11 +215,6 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        // Deleted, not signed out: signing out would revoke the login just saved.
-        if let Some(service) = &self.paths.claude_service {
-            use crate::secret::Creds;
-            let _ = crate::secret::System.delete(service, &claude::user());
-        }
         let _ = fs::remove_dir_all(&self.dir);
     }
 }
