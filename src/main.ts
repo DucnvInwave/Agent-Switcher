@@ -32,6 +32,7 @@ interface AgentView {
   warning: string | null;
 }
 
+const CHANGELOG = "https://github.com/DucnvInwave/Agent-Switcher/blob/main/CHANGELOG.md";
 const ICONS: Record<AgentId, string> = { claude: claudeIcon, codex: codexIcon, antigravity: antigravityIcon };
 const ACCOUNT: Record<Exclude<AgentId, "claude">, string> = {
   codex: "Gói ChatGPT của bạn",
@@ -439,6 +440,7 @@ async function setUpFooter() {
   );
   render();
 
+  footer.push(h("button", { class: "link", click: () => void invoke("open_url", { url: CHANGELOG }) }, "Changelog"));
   version = await getVersion();
   latest = await invoke<string | null>("update_version");
   render();
