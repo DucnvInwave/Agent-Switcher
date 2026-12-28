@@ -1,7 +1,7 @@
 # version/sha256 are updated by .github/workflows/release.yml.
 cask "agent-switcher" do
-  version "0.1.1"
-  sha256 "9f78384a0e9500caa366574e4c9d1b9bc94abb21009d2570ae6944ebf895904a"
+  version "0.1.2"
+  sha256 "2e165c37d1035b29a0dcc09d66a4a9fed07d251244d80df7059357795165a399"
 
   url "https://github.com/DucnvInwave/Agent-Switcher/releases/download/v#{version}/Agent.Switcher_#{version}_universal.dmg"
   name "Agent Switcher"
